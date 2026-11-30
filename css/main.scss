@@ -13,14 +13,6 @@ $base-line-height: 1.5;
 
 $spacing-unit:     30px;
 
-$text-color:       #111;
-$background-color: #fdfdfd;
-$brand-color:      #2a7ae2;
-
-$grey-color:       #828282;
-$grey-color-light: lighten($grey-color, 40%);
-$grey-color-dark:  darken($grey-color, 25%);
-
 $on-palm:          600px;
 $on-laptop:        8000px;
 
@@ -41,6 +33,37 @@ $on-laptop:        8000px;
 
 
 
+:root {
+    color-scheme: light dark;
+    --page-background: #fdfdfd;
+    --text-color: #111;
+    --muted-text-color: #666;
+    --heading-color: #424242;
+    --link-color: #1d65be;
+    --visited-link-color: #1756a9;
+    --border-color: #e8e8e8;
+    --surface-color: #fff;
+    --surface-muted-color: #f8f8f8;
+    --code-background: #eef;
+    --error-color: #a52a2a;
+}
+
+@media (prefers-color-scheme: dark) {
+    :root {
+        --page-background: #10151c;
+        --text-color: #e7edf3;
+        --muted-text-color: #a6b1bd;
+        --heading-color: #d6e2ee;
+        --link-color: #8ec1ff;
+        --visited-link-color: #c8a9f2;
+        --border-color: #3b4652;
+        --surface-color: #161d26;
+        --surface-muted-color: #202a36;
+        --code-background: #222c38;
+        --error-color: #ff9b91;
+    }
+}
+
 // Import partials from `sass_dir` (defaults to `_sass`)
 @import
         "base",
@@ -51,7 +74,7 @@ $on-laptop:        8000px;
 a.older-posts, a.newer-posts {
     font-size: 18px;
     display: inline-block;
-    color: #515151;
+    color: var(--muted-text-color);
     -webkit-transition: -webkit-transform .2s;
     transition: -webkit-transform .2s;
     -o-transition: transform .2s;
