@@ -25,7 +25,7 @@ tags: [swift, spritekit, game, developer, xcode, iOS]
 
 ### 让飞机从屏幕中出现 ###
 首先修改我们的GameViewController类，把加载GameScene.sks修改为加载GameScenes.swift类文件
-``` swift3
+``` swift
 // Load the SKScene from 'GameScene.sks'
 if let scene = SKScene(fileNamed: "GameScene") {
 
@@ -44,7 +44,7 @@ view.presentScene(scene)
 view.showsPhysics = true
 ```
 首先我们来初始化下背景，在Sprites组下创建一个背景Node类 BackgroundNode.swift 。目前我们只设置一个天空，后期会利用这个类让天空动起来
-``` swift3
+``` swift
 import SpriteKit
 
 class BackgroundNode : SKNode {
@@ -63,7 +63,7 @@ class BackgroundNode : SKNode {
 }
 ```
 把我们新做好的天空背景加入到我们的场景里,回到主场景 GameScene.swift类里增加覆写的sceneDidLoad方法。
-``` swift3
+``` swift
 private let backgroundNode = BackgroundNode()
 
 
@@ -78,7 +78,7 @@ override func sceneDidLoad() {
 再次启动应用，界面已经全蓝，我们让小飞机加起来吧。找到一个小飞机素材，放到Assets.xcassets下。结果会像这个样子![we fighter](http://guohai163.github.io/doc-pic/2017-04-17-spritekit/fighterstyle.png)
 
 新建一个战斗机类 FighterSpriteNode.swift
-``` swift3
+``` swift
 import SpriteKit
 
 class FighterSpriteNode : SKSpriteNode {
@@ -94,7 +94,7 @@ class FighterSpriteNode : SKSpriteNode {
 ```
 接下来，我们会在 GameScene场景中新建一个spawnFighter方法来复用我们的战斗机，同时保证在同一场景中我们的主角只有一个。
 在这里要讲一下SpriteKit的坐标系是左下角为原点，开始进行计算
-``` swift3
+``` swift
 private func spawnFighter() {
     //初始化我们的小飞机
     fighterNode = FighterSpriteNode.newInstance()
@@ -113,7 +113,7 @@ private func spawnFighter() {
 关于摇杆的实现我参考了 叶流月 的[一篇文章](http://www.jianshu.com/p/c108372d5adb)，
 
 首先创建我们的遥控器类 MoveConSpriteNode.swift 首先我们创建两个圆
-``` swift3
+``` swift
 //实心圆
 private var movePoint : SKShapeNode = SKShapeNode(circleOfRadius: 10)
 //大空心
@@ -131,7 +131,7 @@ public func setup() {
 }
 ```
 然后我们来处理touchesBegang事件
-``` swfit3
+``` swift
 override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
     DLLog(message: "控制器被按下")
     for t in touches {
@@ -173,7 +173,7 @@ override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
 }
 ```
 最后我们增加一个 公有方法返回控制点偏移量
-``` swift3
+``` swift
 //返回控制点相对偏移量
 public func MovePosition() -> CGPoint {
     return CGPoint(x: movePoint.position.x - 70, y: movePoint.position.y - 70)
@@ -184,7 +184,7 @@ public func MovePosition() -> CGPoint {
 回到我们的游戏主场景 增加相应的 `touchesBegan touchesMoved touchesEnded` 三个方法的转发操作。
 
 运行试一下，摇杆已经可以感应手指的操作了。最后的最后，我们来让小飞机也听我们的控制,增加一个update方法
-``` swfit3
+``` swift
 override func update(_ currentTime: TimeInterval) {
     //获取摇杆偏移量
     let poi = moveCon.MovePosition()
