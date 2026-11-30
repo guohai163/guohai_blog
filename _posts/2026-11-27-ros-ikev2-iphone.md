@@ -50,12 +50,19 @@ image: /doc-pic/2020-03/ros-l2tp/exec-660c143b-6381-4daa-b9d3-54afc7b0b2ee.png
 #### 1. 建立 IPsec profile、地址池和监听 peer
 
 ```routeros
+# 创建 IKE 握手配置，指定 SHA-256、AES-256 和 Diffie–Hellman 组。
 /ip ipsec profile add name=ikev2-profile hash-algorithm=sha256 enc-algorithm=aes-256 dh-group=modp2048
+# 定义 ESP 的加密与完整性算法，关闭额外的 PFS 密钥交换。
 /ip ipsec proposal add name=ikev2-proposal auth-algorithms=sha256 enc-algorithms=aes-256-cbc pfs-group=none
+# 为接入的 iPhone 分配专用 VPN 地址池。
 /ip pool add name=ikev2-pool ranges=10.120.0.10-10.120.0.50
+# 配置服务端下发的地址池、DNS 和 IPv4 全隧道范围。
 /ip ipsec mode-config add name=ikev2-cfg responder=yes address-pool=ikev2-pool address-prefix-length=32 system-dns=no static-dns=192.168.120.1 split-include=0.0.0.0/0
+# 创建 IKEv2 专用的 IPsec 策略组。
 /ip ipsec policy group add name=ikev2-policies
+# 创建 IPv4 策略模板，供连接时生成到客户端地址的动态策略。
 /ip ipsec policy add group=ikev2-policies proposal=ikev2-proposal template=yes src-address=0.0.0.0/0 dst-address=10.120.0.0/24
+# 建立被动 IKEv2 对端，等待手机发起连接。
 /ip ipsec peer add name=ikev2-peer profile=ikev2-profile exchange-mode=ike2 passive=yes send-initial-contact=no
 ```
 
@@ -64,9 +71,13 @@ image: /doc-pic/2020-03/ros-l2tp/exec-660c143b-6381-4daa-b9d3-54afc7b0b2ee.png
 #### 2. 签发并导出根 CA
 
 ```routeros
+# 创建根 CA 证书条目，并设置签发证书和签署吊销列表的用途。
 /certificate add name=home-ikev2-ca common-name=Home-IKEv2-Root-CA key-size=3072 days-valid=3653 key-usage=key-cert-sign,crl-sign
+# 自签根 CA，供后续签发服务端和客户端证书。
 /certificate sign home-ikev2-ca
+# 查看根 CA 的状态和信任属性。
 /certificate print detail where name="home-ikev2-ca"
+# 导出 PEM 格式的根 CA 公共证书，供 iPhone 安装。
 /certificate export-certificate home-ikev2-ca type=pem file-name=home-ikev2-ca
 ```
 
@@ -75,10 +86,14 @@ image: /doc-pic/2020-03/ros-l2tp/exec-660c143b-6381-4daa-b9d3-54afc7b0b2ee.png
 #### 3. 签发服务端和第一部 iPhone 的证书
 
 ```routeros
+# 创建服务端证书条目，将 VPN 域名写入证书的 DNS SAN。
 /certificate add name=home-ikev2-server common-name=vpn.example.com subject-alt-name=DNS:vpn.example.com days-valid=3652 key-usage=digital-signature,tls-server
+# 用根 CA 签发服务端证书。
 /certificate sign home-ikev2-server ca=home-ikev2-ca
 
+# 创建第一台 iPhone 的客户端证书条目，填入对应的 DNS SAN。
 /certificate add name=home-ikev2-iphone common-name=home-ikev2-iphone subject-alt-name=DNS:home-ikev2-iphone days-valid=3652 key-usage=digital-signature,tls-client
+# 用根 CA 签发第一台 iPhone 的客户端证书。
 /certificate sign home-ikev2-iphone ca=home-ikev2-ca
 ```
 
@@ -89,6 +104,7 @@ image: /doc-pic/2020-03/ros-l2tp/exec-660c143b-6381-4daa-b9d3-54afc7b0b2ee.png
 每部手机建一条 Identity。让 RouterOS 按该手机的专属证书匹配，并显式指定服务端域名。
 
 ```routeros
+# 用客户端证书匹配这台 iPhone，并绑定服务端证书、地址配置和策略模板组。
 /ip ipsec identity add peer=ikev2-peer auth-method=digital-signature certificate=home-ikev2-server my-id=fqdn:vpn.example.com match-by=certificate remote-id=fqdn:home-ikev2-iphone remote-certificate=home-ikev2-iphone generate-policy=port-strict mode-config=ikev2-cfg policy-template-group=ikev2-policies comment=home-ikev2-iphone
 ```
 
@@ -103,8 +119,11 @@ iPhone 的全部 IPv4 流量先进入 IKEv2。ROS 将四段内网送入主路由
 3. **IP → Routes**。确认 `mh3139` 的活动默认路由通过 `192.168.120.2%lan-bridge`。在 **IP → Firewall → Mangle** 将以下三条规则依序放在现有 `MH3139: mark selected GFW connections` 之前。
 
 ```routeros
+# 让四段内网流量结束 Mangle 匹配，使用主路由表。
 /ip firewall mangle add chain=prerouting action=accept ipsec-policy=in,ipsec src-address-list=IKEv2-Pool-Clients dst-address-list=IKEv2-Pool-Direct comment="IKEv2-Pool: internal via main"
+# 给命中 gfw-ip 的新连接打标，供后续路由和 NAT 规则匹配。
 /ip firewall mangle add chain=prerouting action=mark-connection ipsec-policy=in,ipsec src-address-list=IKEv2-Pool-Clients dst-address-type=!local dst-address-list=gfw-ip connection-state=new connection-mark=no-mark new-connection-mark=mh3139-conn passthrough=yes comment="IKEv2-Pool: mark GFW connections"
+# 把带有连接标记的流量交给 mh3139 路由表，经 Mihomo 转发。
 /ip firewall mangle add chain=prerouting action=mark-routing ipsec-policy=in,ipsec src-address-list=IKEv2-Pool-Clients dst-address-type=!local connection-mark=mh3139-conn new-routing-mark=mh3139 passthrough=no comment="IKEv2-Pool: route via Mihomo"
 ```
 
@@ -120,6 +139,7 @@ iPhone 的全部 IPv4 流量先进入 IKEv2。ROS 将四段内网送入主路由
 在 WinBox **System → Certificates** 打开 `home-ikev2-iphone`，选择 **Export** 和 **PKCS#12**，设置导出密码，再到 **Files** 下载 `cert_export_home-ikev2-iphone.p12`。命令行等效操作如下，先把占位文字替换成该文件的专用密码。
 
 ```routeros
+# 将第一台 iPhone 的证书和私钥打包为受密码保护的 PKCS#12 文件。
 /certificate export-certificate home-ikev2-iphone type=pkcs12 export-passphrase="REPLACE_WITH_EXPORT_PASSWORD"
 ```
 
@@ -130,15 +150,20 @@ iPhone 的全部 IPv4 流量先进入 IKEv2。ROS 将四段内网送入主路由
 下面以 `home-ikev2-phone02` 为例。每部手机使用自己的证书、Local ID 和 Identity 条目。沿用同一个根 CA、服务端证书和公网域名。
 
 ```routeros
+# 创建第二台手机的独立客户端证书条目，有效期设为 365 天。
 /certificate add name=home-ikev2-phone02 common-name=home-ikev2-phone02 subject-alt-name=DNS:home-ikev2-phone02 days-valid=365 key-usage=digital-signature,tls-client
+# 用同一个根 CA 签发第二台手机的证书。
 /certificate sign home-ikev2-phone02 ca=home-ikev2-ca
+# 为第二台手机建立独立的证书认证条目，绑定共享隧道配置。
 /ip ipsec identity add peer=ikev2-peer auth-method=digital-signature certificate=home-ikev2-server my-id=fqdn:vpn.example.com match-by=certificate remote-id=fqdn:home-ikev2-phone02 remote-certificate=home-ikev2-phone02 generate-policy=port-strict mode-config=ikev2-cfg policy-template-group=ikev2-policies comment=home-ikev2-phone02
+# 将第二台手机的证书和私钥导出为受密码保护的 PKCS#12 文件。
 /certificate export-certificate home-ikev2-phone02 type=pkcs12 export-passphrase="REPLACE_WITH_EXPORT_PASSWORD"
 ```
 
 示例使用 365 天的客户端证书。后续签发时按实际需要设置有效期，并确保结束日期在根 CA 到期前。对于需要暂停接入的设备，可将对应的 Identity 禁用。恢复时在同一条目上启用。
 
 ```routeros
+# 禁用第二台手机的认证条目，阻止它再次建立连接。
 /ip ipsec identity disable [find where peer="ikev2-peer" and comment="home-ikev2-phone02"]
 ```
 
@@ -188,7 +213,9 @@ Android 步骤按所用的 IKEv2 证书认证方案整理，本次实机验证�
 如果之前已经按旧写法为第二部手机建好了 Identity，可以直接编辑原条目。先用第一行确认只匹配到这部手机，再执行第二行。手机继续用原有的 `.p12`，并让 **Server** 和 **Remote ID** 都填写服务端证书 DNS SAN 对应的公网域名。[RouterOS Identity 参数](https://manual.mikrotik.com/docs/cli-reference/ip/ipsec/identity/)
 
 ```routeros
+# 查看第二台手机当前的证书绑定和身份匹配参数。
 /ip ipsec identity print detail where peer="ikev2-peer" and remote-certificate="home-ikev2-phone02"
+# 修正匹配到的身份条目，明确双方的证书和 FQDN 标识。
 /ip ipsec identity set [find where peer="ikev2-peer" and remote-certificate="home-ikev2-phone02"] certificate=home-ikev2-server match-by=certificate my-id=fqdn:vpn.example.com remote-id=fqdn:home-ikev2-phone02
 ```
 
@@ -197,9 +224,13 @@ Android 步骤按所用的 IKEv2 证书认证方案整理，本次实机验证�
 自己验收时，可以用外部 Wi‑Fi 或蜂窝网络拨号，再访问一个已知可用的家中 `192.168.120.0/24` 内网服务，同时在 WinBox **IP → IPsec → Active Peers** 和 **Installed SAs** 查看会话和流量计数。
 
 ```routeros
+# 查看当前活动对端，确认 IKE 会话是否建立。
 /ip ipsec active-peers print detail
+# 查看 IKEv2 对端的策略、协商状态和流量范围。
 /ip ipsec policy print detail where peer="ikev2-peer"
+# 查看已安装的 ESP 安全关联、传输端点和字节计数。
 /ip ipsec installed-sa print proplist=state,src-address,dst-address,current-bytes
+# 筛选 IPsec 认证和对端日志，定位身份匹配相关的问题。
 /log print without-paging where topics~"ipsec" and message~"ikev2-peer|identity not found|peer authorized|home-ikev2"
 ```
 
