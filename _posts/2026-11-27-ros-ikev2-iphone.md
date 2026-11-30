@@ -17,6 +17,14 @@ image: /doc-pic/2020-03/ros-l2tp/exec-660c143b-6381-4daa-b9d3-54afc7b0b2ee.png
 - **少一层 L2TP/PPP。** IKEv2 负责协商，IPsec 隧道直接承载 IP 流量。手机拨号时少了 L2TP 和 PPP 这两层，排查也可以直接从 IKE 握手和 IPsec 会话入手。[RouterOS IKEv2 证书接入手册](https://manual.mikrotik.com/docs/virtual-private-networks/ipsec/road-warrior-ikev2-certificates/)
 - **每部手机可以单独管理。** 我给每部手机发一张客户端证书，iPhone 用系统自带的 VPN 就能连回家。如果某部手机丢了，可以单独禁用它在 RouterOS 上的接入条目，其他手机继续用各自的证书。[RouterOS IPsec 身份配置](https://help.mikrotik.com/docs/spaces/ROS/pages/11993097/IPsec)
 
+## IKEv2 从握手到发送数据
+
+![iPhone 与 RouterOS 的 IKEv2 握手、ESP 数据传输和解密后的分流](/doc-pic/ros/ikev2-handshake-flow.png)
+
+1. **IKE_SA_INIT** 协商加密算法并进行 Diffie–Hellman 密钥交换。双方用派生的 IKE 密钥保护后续握手消息。
+2. **IKE_AUTH** 完成证书认证，并协商第一对用于传输业务数据的 ESP 安全关联（Child SA）。RouterOS 同时向 iPhone 提供 VPN 地址和 DNS，双方协商 IPv4 全隧道的流量范围。
+3. **ESP** 承载手机的 IPv4 数据。RouterOS 解密后按下文的规则处理内网请求、DNS 和公网流量，并使用反向 ESP 安全关联加密回包。外层连接也可以使用 IPv6，图中的全隧道范围指内层 IPv4。 [RFC 7296 §1.2](https://www.rfc-editor.org/rfc/rfc7296.html#section-1.2)
+
 ### 一、 先定好公网域名和内网网段
 
 | 项目 | 值 |
@@ -31,9 +39,9 @@ image: /doc-pic/2020-03/ros-l2tp/exec-660c143b-6381-4daa-b9d3-54afc7b0b2ee.png
 | IKEv2 peer 和 profile | `ikev2-peer`、`ikev2-profile` |
 | Mode Config 和策略组 | `ikev2-cfg`、`ikev2-policies` |
 | 地址池 | `ikev2-pool`，`10.120.0.10–10.120.0.50`，客户端前缀长度 `/32` |
-| 分流网段 | `192.168.120.0/24` |
+| 隧道范围和 DNS | `0.0.0.0/0`、`192.168.120.1` |
 
-`vpn.example.com` 是示例域名，动手时换成自己的公网域名。证书的 CN、DNS SAN 和手机的 Server、Remote ID 都用同一个域名。VPN 地址池要避开家里的 LAN 和其他 VPN 网段。如果路由器前面还有一台做 NAT 的设备，要把 UDP 500 和 4500 转发到 RouterOS。
+`vpn.example.com` 是示例域名，动手时换成自己的公网域名。服务端证书的 CN 和 DNS SAN、RouterOS Identity 的 `my-id`、手机的 **Server** 和 **Remote ID** 都用这个域名。VPN 地址池要避开家里的 LAN 和其他 VPN 网段。如果路由器前面还有一台做 NAT 的设备，要把 UDP 500 和 4500 转发到 RouterOS。
 
 ### 二、 在 RouterOS 上搭建 IKEv2 服务端
 
@@ -45,13 +53,13 @@ image: /doc-pic/2020-03/ros-l2tp/exec-660c143b-6381-4daa-b9d3-54afc7b0b2ee.png
 /ip ipsec profile add name=ikev2-profile hash-algorithm=sha256 enc-algorithm=aes-256 dh-group=modp2048
 /ip ipsec proposal add name=ikev2-proposal auth-algorithms=sha256 enc-algorithms=aes-256-cbc pfs-group=none
 /ip pool add name=ikev2-pool ranges=10.120.0.10-10.120.0.50
-/ip ipsec mode-config add name=ikev2-cfg responder=yes address-pool=ikev2-pool address-prefix-length=32 system-dns=no split-include=192.168.120.0/24
+/ip ipsec mode-config add name=ikev2-cfg responder=yes address-pool=ikev2-pool address-prefix-length=32 system-dns=no static-dns=192.168.120.1 split-include=0.0.0.0/0
 /ip ipsec policy group add name=ikev2-policies
 /ip ipsec policy add group=ikev2-policies proposal=ikev2-proposal template=yes src-address=0.0.0.0/0 dst-address=10.120.0.0/24
 /ip ipsec peer add name=ikev2-peer profile=ikev2-profile exchange-mode=ike2 passive=yes send-initial-contact=no
 ```
 
-`split-include` 告诉手机把家里网段的流量送进隧道。策略模板把客户端地址限制在 VPN 地址池所在网段。实际允许访问的目标由下面的防火墙规则约束。先用内网 IP 验收，iOS 在分流模式下可能不会使用 RouterOS 下发的 DNS。[MikroTik IKEv2 部署手册](https://manual.mikrotik.com/docs/virtual-private-networks/ipsec/road-warrior-ikev2-certificates/)
+`split-include=0.0.0.0/0` 让 iPhone 将 IPv4 流量送入隧道并使用 ROS 下发的 DNS。出口由第 5 步的 ROS 规则决定。 [MikroTik IKEv2 部署手册](https://manual.mikrotik.com/docs/virtual-private-networks/ipsec/road-warrior-ikev2-certificates/)
 
 #### 2. 签发并导出根 CA
 
@@ -78,28 +86,34 @@ image: /doc-pic/2020-03/ros-l2tp/exec-660c143b-6381-4daa-b9d3-54afc7b0b2ee.png
 
 #### 4. 建立 IPsec Identity
 
-每部手机建一条 Identity。这个例子用客户端证书的 DNS SAN 作为手机的 Local ID。
+每部手机建一条 Identity。让 RouterOS 按该手机的专属证书匹配，并显式指定服务端域名。
 
 ```routeros
-/ip ipsec identity add peer=ikev2-peer auth-method=digital-signature certificate=home-ikev2-server my-id=auto match-by=remote-id remote-id=fqdn:home-ikev2-iphone remote-certificate=home-ikev2-iphone generate-policy=port-strict mode-config=ikev2-cfg policy-template-group=ikev2-policies comment=home-ikev2-iphone
+/ip ipsec identity add peer=ikev2-peer auth-method=digital-signature certificate=home-ikev2-server my-id=fqdn:vpn.example.com match-by=certificate remote-id=fqdn:home-ikev2-iphone remote-certificate=home-ikev2-iphone generate-policy=port-strict mode-config=ikev2-cfg policy-template-group=ikev2-policies comment=home-ikev2-iphone
 ```
 
-在 WinBox 里可以从 **IP → IPsec → Identities** 检查同名条目。RouterOS 按手机提交的 FQDN 查找该行，并使用配置的客户端证书验证数字签名。服务端 ID 由 `my-id=auto` 根据服务端证书确定。[RouterOS IPsec 参数](https://help.mikrotik.com/docs/spaces/ROS/pages/11993097/IPsec)
+在 WinBox 的 **IP → IPsec → Identities** 中，`certificate` 选服务端证书，`remote-certificate` 选这部手机的证书。`match-by=certificate` 绑定该客户端证书。`my-id` 对应手机的 **Remote ID**，`remote-id` 填这部手机的 **Local ID**。RouterOS 用 `fqdn:` 标明标识类型，手机只填后面的值。[RouterOS Identity 参数](https://manual.mikrotik.com/docs/cli-reference/ip/ipsec/identity/)
 
-#### 5. 放行握手和内网流量
+#### 5. 设置 ROS 分流和防火墙
 
-下面以 RouterOS 默认的 `WAN` 接口列表为例。在 WinBox 的 **Interfaces → Interface List** 里确认公网出口属于该列表。
+iPhone 的全部 IPv4 流量先进入 IKEv2。ROS 将四段内网送入主路由表，将命中 `gfw-ip` 的连接送入 `mh3139`，其余公网流量使用家庭 WAN。
+
+1. **IP → Firewall → Address Lists**。建立 `IKEv2-Pool-Clients`，加入 `10.120.0.10-10.120.0.50`。另建 `IKEv2-Pool-Direct`，加入 `192.168.120.0/24`、`192.168.88.0/24`、`192.168.6.0/24` 和 `10.12.0.0/16`。确认各网段的去程路由和返回 VPN 池的路径。
+2. **IP → DNS**。现网已启用 `Allow Remote Requests`。在防火墙 `input` 链的末尾丢弃规则之前，分别放行来自客户端地址列表、匹配 `ipsec-policy=in,ipsec`、目的为 `192.168.120.1` 的 UDP 和 TCP 53。现网 89 条启用的 `gfw-ip` 静态转发使用 `8.8.8.8`，由 ROS 的 `output` 标记与源 NAT 经 Mihomo 发送。普通查询继续使用 ROS 的现有上游。
+3. **IP → Routes**。确认 `mh3139` 的活动默认路由通过 `192.168.120.2%lan-bridge`。在 **IP → Firewall → Mangle** 将以下三条规则依序放在现有 `MH3139: mark selected GFW connections` 之前。
 
 ```routeros
-/ip firewall filter add chain=input action=accept in-interface-list=WAN protocol=udp dst-port=500,4500 comment="IKEv2 WAN handshake"
-/ip firewall filter add chain=input action=accept in-interface-list=WAN protocol=ipsec-esp comment="IKEv2 WAN ESP"
-/ip firewall filter add chain=forward action=accept ipsec-policy=in,ipsec src-address=10.120.0.0/24 dst-address=192.168.120.0/24 comment="IKEv2 clients to LAN"
-/ip firewall filter add chain=forward action=drop ipsec-policy=in,ipsec src-address=10.120.0.0/24 comment="IKEv2 clients outside LAN"
-/ip firewall filter add chain=forward action=accept ipsec-policy=out,ipsec src-address=192.168.120.0/24 dst-address=10.120.0.0/24 connection-state=established,related comment="LAN replies to IKEv2 clients"
-/ip firewall nat add chain=srcnat action=accept ipsec-policy=out,ipsec src-address=192.168.120.0/24 dst-address=10.120.0.0/24 comment="Skip NAT for IKEv2"
+/ip firewall mangle add chain=prerouting action=accept ipsec-policy=in,ipsec src-address-list=IKEv2-Pool-Clients dst-address-list=IKEv2-Pool-Direct comment="IKEv2-Pool: internal via main"
+/ip firewall mangle add chain=prerouting action=mark-connection ipsec-policy=in,ipsec src-address-list=IKEv2-Pool-Clients dst-address-type=!local dst-address-list=gfw-ip connection-state=new connection-mark=no-mark new-connection-mark=mh3139-conn passthrough=yes comment="IKEv2-Pool: mark GFW connections"
+/ip firewall mangle add chain=prerouting action=mark-routing ipsec-policy=in,ipsec src-address-list=IKEv2-Pool-Clients dst-address-type=!local connection-mark=mh3139-conn new-routing-mark=mh3139 passthrough=no comment="IKEv2-Pool: route via Mihomo"
 ```
 
-命令会把规则追加到列表末尾。在 **IP → Firewall → Filter Rules** 中，把两条 `input` 规则移到丢弃 WAN 入站的规则之前。UDP 4500 用于 NAT 穿越，无 NAT 的连接可能直接使用 ESP。把三条 `forward` 规则按上面的顺序放在 FastTrack、通用放行和丢弃规则之前。若已有按 IPsec 策略放行的通用规则，也把这三条放在它前面。在 **NAT** 页面把最后一条移到可能匹配同一流量的 `srcnat` 或 `masquerade` 规则前。示例放行的是转发到 LAN 主机的流量，验收时选一台内网主机上的服务。[MikroTik IPsec 防火墙和路由说明](https://manual.mikrotik.com/docs/virtual-private-networks/ipsec/firewall-and-routing/)
+终端命令会把规则追加到末尾。执行后在 WinBox 将它们移到上述位置。
+
+4. **IP → Firewall → Filter Rules**。在 FastTrack 前放行池内客户端的入站 IPsec 转发（`new,established,related`），以及发回池内客户端的出站 IPsec 回包（`established,related`）。本机使用位于 FastTrack 前的 `WG-OW: forward entry` 作插入点。新建服务端时还要在 WAN 入站丢弃前放行 IKE 的 UDP 500/4500 和 ESP。
+5. **IP → Firewall → NAT**。将两条池专用规则放在 `MHL2TP: symmetric return path` 前。先让目的为客户端列表且匹配 `ipsec-policy=out,ipsec` 的流量跳过源 NAT。再将来自客户端列表、带 `mh3139-conn` 和 `mh3139` 标记且经 `lan-bridge` 发往 Mihomo 的流量源 NAT 到 `192.168.120.1`。普通公网连接复用现有 WAN masquerade。 [IPsec 防火墙和路由说明](https://manual.mikrotik.com/docs/virtual-private-networks/ipsec/firewall-and-routing/)
+
+**已有客户端的切换顺序。** 先确认 `ikev2-policies` 有源为 `0.0.0.0/0`、目标为 `10.120.0.0/24` 的 IPv4 模板。上述规则就绪后编辑共享的 `ikev2-cfg`，将 `Split Include` 改为 `0.0.0.0/0`，关闭 `System DNS`，填写 `Static DNS=192.168.120.1`。绑定该条目的客户端各自重连后生效。本文的全隧道覆盖 IPv4。
 
 #### 6. 导出手机使用的 PKCS#12
 
@@ -118,7 +132,7 @@ image: /doc-pic/2020-03/ros-l2tp/exec-660c143b-6381-4daa-b9d3-54afc7b0b2ee.png
 ```routeros
 /certificate add name=home-ikev2-phone02 common-name=home-ikev2-phone02 subject-alt-name=DNS:home-ikev2-phone02 days-valid=365 key-usage=digital-signature,tls-client
 /certificate sign home-ikev2-phone02 ca=home-ikev2-ca
-/ip ipsec identity add peer=ikev2-peer auth-method=digital-signature certificate=home-ikev2-server my-id=auto match-by=remote-id remote-id=fqdn:home-ikev2-phone02 remote-certificate=home-ikev2-phone02 generate-policy=port-strict mode-config=ikev2-cfg policy-template-group=ikev2-policies comment=home-ikev2-phone02
+/ip ipsec identity add peer=ikev2-peer auth-method=digital-signature certificate=home-ikev2-server my-id=fqdn:vpn.example.com match-by=certificate remote-id=fqdn:home-ikev2-phone02 remote-certificate=home-ikev2-phone02 generate-policy=port-strict mode-config=ikev2-cfg policy-template-group=ikev2-policies comment=home-ikev2-phone02
 /certificate export-certificate home-ikev2-phone02 type=pkcs12 export-passphrase="REPLACE_WITH_EXPORT_PASSWORD"
 ```
 
@@ -165,9 +179,20 @@ image: /doc-pic/2020-03/ros-l2tp/exec-660c143b-6381-4daa-b9d3-54afc7b0b2ee.png
 
 Android 步骤按所用的 IKEv2 证书认证方案整理，本次实机验证使用的是 iPhone。
 
-### 五、 碰到 `identity not found` 怎么排查？
+### 五、 握手到了，为什么还是连不上？
 
-我当时用公司 Wi‑Fi 测试。RouterOS 先记录了 `new ike2 SA (R)`，紧接着报 `identity not found`，所以我把排查集中到身份和证书认证。切换手机端认证方式后，我确认了 iPhone 显示 **Connected**。最终 RouterOS 会话和家中内网服务的实际访问还待核对。
+第一次用公司 Wi‑Fi 测试时，RouterOS 先记录 `new ike2 SA (R)`，紧接着报 `identity not found`。选对手机的设备证书后，第一部 iPhone 显示已连接。
+
+后来加第二部 iPhone，又遇到另一种情况。RouterOS 已经记下 `peer authorized` 并分配 VPN 地址，手机还是断开。同一个 Wi‑Fi 下，第一部手机能连，第二部仍然失败。我把故障手机用数据线接到 Mac，导出手机日志，在 `NEIKEv2Provider` 的记录里找到了 `Certificate chain could not be verified` 和 `SSLHostname`。再对照路由器的认证回复，里面出现了旧 VPN 域名，和手机配置的 **Remote ID** 对不上。`peer authorized` 表示路由器已认可客户端的身份，手机还要独立校验服务端证书。[Apple 设备日志说明](https://developer.apple.com/documentation/xcode/acquiring-crash-reports-and-diagnostic-logs)
+
+如果之前已经按旧写法为第二部手机建好了 Identity，可以直接编辑原条目。先用第一行确认只匹配到这部手机，再执行第二行。手机继续用原有的 `.p12`，并让 **Server** 和 **Remote ID** 都填写服务端证书 DNS SAN 对应的公网域名。[RouterOS Identity 参数](https://manual.mikrotik.com/docs/cli-reference/ip/ipsec/identity/)
+
+```routeros
+/ip ipsec identity print detail where peer="ikev2-peer" and remote-certificate="home-ikev2-phone02"
+/ip ipsec identity set [find where peer="ikev2-peer" and remote-certificate="home-ikev2-phone02"] certificate=home-ikev2-server match-by=certificate my-id=fqdn:vpn.example.com remote-id=fqdn:home-ikev2-phone02
+```
+
+改完后，第二部 iPhone 重拨成功。RouterOS 上的会话保持了四分多钟，第二阶段也显示 `established`。家中服务是否可达，还要用手机实际访问一次。
 
 自己验收时，可以用外部 Wi‑Fi 或蜂窝网络拨号，再访问一个已知可用的家中 `192.168.120.0/24` 内网服务，同时在 WinBox **IP → IPsec → Active Peers** 和 **Installed SAs** 查看会话和流量计数。
 
@@ -175,10 +200,17 @@ Android 步骤按所用的 IKEv2 证书认证方案整理，本次实机验证�
 /ip ipsec active-peers print detail
 /ip ipsec policy print detail where peer="ikev2-peer"
 /ip ipsec installed-sa print proplist=state,src-address,dst-address,current-bytes
-/log print without-paging where topics~"ipsec" and message~"ikev2-peer|identity not found|home-ikev2"
+/log print without-paging where topics~"ipsec" and message~"ikev2-peer|identity not found|peer authorized|home-ikev2"
 ```
 
 - 如果看到 `new ike2 SA (R)` 后接 `identity not found`，检查手机是否按上表启用设备证书，核对 Local ID、RouterOS 的 `remote-id` 和客户端证书 DNS SAN。
+- 如果看到 `peer authorized` 后很快断开，查看手机端的认证错误。出现 `SSLHostname` 时，优先核对 RouterOS 实际返回的服务端证书、该证书的 DNS SAN、Identity 的 `my-id` 和手机的 **Remote ID**。也检查同一 peer 下是否还有使用其他域名或 CA 的 Identity。
 - 如果手机显示已连接且内网服务不可达，检查 Active Peers 中分配的客户端地址、Installed SAs 的计数、动态策略，以及目标设备的转发和回程。
 - 如需禁用第一部 iPhone 的接入，在 **IP → IPsec → Identities** 禁用注释为 `home-ikev2-iphone` 的条目。
 
+
+### 验收全隧道和 ROS 分流
+
+手机断开 Wi‑Fi 后重连 VPN。在 **IP → IPsec → Policies** 检查动态策略的源是 `0.0.0.0/0`、目标是手机的 VPN 地址。逐个访问四段内网中已知可用的服务。解析并访问 Google，检查 ROS 的 `gfw-ip` 动态条目、Mangle 命中计数和 Mihomo 连接记录。最后访问一个未命中规则的 IPv4 出口查询服务，核对显示的是家里 WAN 公网地址。
+
+**现网验收记录。** 一个客户端取得 `10.120.0.11/32`，动态策略覆盖 `0.0.0.0/0`，第二阶段为 `established`。内网规则命中 32 个包，Mihomo 路由规则命中 357 个包，Mihomo 源 NAT 命中 11 次。四段内网服务可达性、Google 页面和普通公网出口仍需在手机端分别确认。
