@@ -4,10 +4,12 @@ title:  "用 RouterOS v7 搭建 IKEv2 VPN，让 iPhone 用证书连回家"
 date:   2026-11-27 00:00:00
 categories: [routeros, vpn]
 tags: [routeros, vpn, ikev2, ios]
-image: /doc-pic/2020-03/ros-l2tp/exec-660c143b-6381-4daa-b9d3-54afc7b0b2ee.png
+image: /doc-pic/2026/exec-660c143b-6381-4daa-b9d3-54afc7b0b2ee.png
 ---
 
 前面写过家里的 RouterOS 怎么搭 WireGuard 和 SSTP。这次我遇到的是另一个场景。人在外面，想让 iPhone 用系统自带的 VPN 连回家。之前用的是 L2TP，这次换成 IKEv2，顺手把证书怎么签、手机怎么填，以及那个让我反复重试的认证选项记下来。[上一篇 RouterOS VPN 文章](/routeros/vpn/2026/03/01/ros-wg-sstp.html)
+
+> **2026 年 12 月 14 日更新**　给第二部手机配完以后，我把下面的路由器配置和证书签发做成了 Web App。想先看怎么自动配置 ROS、让 iPhone 扫码领取描述文件，可以接着读[《手动配 IKEv2 太麻烦，我给 RouterOS 写了个 Web App，让 iPhone 扫码领配置》](/routeros/vpn/2026/12/14/ros-ikev2-web.html)。本文保留了手动配置命令和两次连接失败的排查过程。
 
 ## 为什么我想把手机上的 L2TP/IPsec 换掉？
 
